@@ -48,6 +48,7 @@ type Operator struct {
 // +kubebuilder:rbac:groups=cloudcredential.openshift.io,resources=credentialsrequests;credentialsrequests/status;credentialsrequests/finalizers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;watch;list
 // +kubebuilder:rbac:groups=config.openshift.io,resources=infrastructures,verbs=get;list;watch
+// +kubebuilder:rbac:groups=config.openshift.io,resources=apiservers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 // local role
@@ -57,8 +58,11 @@ type Operator struct {
 // +kubebuilder:rbac:groups="",namespace=external-dns-operator,resources=pods,verbs=get;list;watch
 
 // New creates a new operator from cliCfg and opCfg.
-func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
-	webhookOpts, metricsOpts := servingOptions(opCfg)
+func New(ctx context.Context, cliCfg *rest.Config, opCfg *operatorconfig.Config, cancel context.CancelFunc) (*Operator, error) {
+	profile, webhookOpts, metricsOpts, err := loadServingOptions(ctx, cliCfg, opCfg)
+	if err != nil {
+		return nil, err
+	}
 	webhookSrv := webhook.NewServer(webhookOpts)
 
 	mgrOpts := manager.Options{
@@ -92,6 +96,10 @@ func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create manager: %w", err)
 	}
+	tlsReady, err := setupTLSProfileWatch(ctx, mgr.GetCache(), cancel, profile)
+	if err != nil {
+		return nil, fmt.Errorf("setup TLS profile watch: %w", err)
+	}
 
 	if opCfg.EnableWebhook {
 		if err = (&operatorv1beta1.ExternalDNS{}).SetupWebhookWithManager(mgr, opCfg.IsOpenShift); err != nil {
@@ -106,6 +114,11 @@ func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
 
 	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
 		return nil, fmt.Errorf("unable to setup ready check: %w", err)
+	}
+	if tlsReady != nil {
+		if err := mgr.AddReadyzCheck("tls-profile", tlsReady); err != nil {
+			return nil, fmt.Errorf("unable to setup TLS profile ready check: %w", err)
+		}
 	}
 
 	if err = opCfg.FillPlatformDetails(context.TODO(), mgr.GetClient()); err != nil {
