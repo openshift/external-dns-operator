@@ -190,3 +190,37 @@ func TestLoadServingOptionsDefaults(test *testing.T) {
 		})
 	}
 }
+
+func TestLoadServingOptionsHonorsStrictCustomProfile(test *testing.T) {
+	apiServer := &configv1.APIServer{TypeMeta: metav1.TypeMeta{APIVersion: configv1.GroupVersion.String(), Kind: "APIServer"}, ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+	apiServer.Spec.TLSAdherence = configv1.TLSAdherencePolicyStrictAllComponents
+	apiServer.Spec.TLSSecurityProfile = customTLSProfile(configv1.TLSGroupSecP256r1)
+	config := tlsStartupFixture(test, apiServer, http.StatusOK)
+	profile, webhookOpts, metricsOpts, err := loadServingOptions(context.Background(), config, &operatorconfig.Config{IsOpenShift: true})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if profile == nil || !profile.watch || profile.adherence != configv1.TLSAdherencePolicyStrictAllComponents {
+		test.Fatal("startup did not retain Strict profile/watch state")
+	}
+	if !reflect.DeepEqual(profile.spec, apiServer.Spec.TLSSecurityProfile) {
+		test.Fatal("startup did not retain the honored Custom profile")
+	}
+	for endpoint, options := range map[string][]func(*tls.Config){"webhook": webhookOpts.TLSOpts, "metrics": metricsOpts.TLSOpts} {
+		test.Run(endpoint, func(test *testing.T) {
+			applied := &tls.Config{}
+			for _, option := range options {
+				option(applied)
+			}
+			if applied.MinVersion != tls.VersionTLS12 {
+				test.Fatalf("honored minimum=%d, want TLS1.2", applied.MinVersion)
+			}
+			if !reflect.DeepEqual(applied.CurvePreferences, []tls.CurveID{tls.CurveP256}) {
+				test.Fatalf("honored groups=%v, want P256", applied.CurvePreferences)
+			}
+			if !reflect.DeepEqual(applied.CipherSuites, []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}) {
+				test.Fatalf("honored ciphers=%v", applied.CipherSuites)
+			}
+		})
+	}
+}

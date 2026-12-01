@@ -2,12 +2,14 @@ package operator
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,6 +17,9 @@ import (
 )
 
 func TestTLSObserverEnvtest(test *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		test.Skip("KUBEBUILDER_ASSETS is unset; run make test to provision envtest binaries")
+	}
 	environment := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{{
 		ObjectMeta: metav1.ObjectMeta{Name: "apiservers.config.openshift.io"},
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
@@ -64,8 +69,12 @@ func TestTLSObserverEnvtest(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			if err := setupTLSProfileWatch(ctx, shared, cancel, initial); err != nil {
+			tracked := &tlsHandlerTrackingCache{Cache: shared}
+			if err := setupTLSProfileWatch(ctx, tracked, cancel, initial); err != nil {
 				test.Fatal(err)
+			}
+			if tracked.registration == nil {
+				test.Fatal("observer did not register an event handler")
 			}
 			if ctx.Err() != nil {
 				test.Fatal("registration before cache Start blocked or cancelled")
@@ -73,8 +82,11 @@ func TestTLSObserverEnvtest(test *testing.T) {
 			finished := make(chan error, 1)
 			go func() { finished <- shared.Start(ctx) }()
 			if !initialGap {
-				if !shared.WaitForCacheSync(ctx) {
-					test.Fatal("unchanged initial Add did not sync")
+				if !toolscache.WaitForCacheSync(ctx.Done(), tracked.registration.HasSynced) {
+					test.Fatal("unchanged initial Add handler did not finish without cancellation")
+				}
+				if ctx.Err() != nil {
+					test.Fatal("unchanged initial Add cancelled the manager before Update")
 				}
 				apiServer.Spec.TLSSecurityProfile = customTLSProfile(configv1.TLSGroupSecP384r1)
 				if err := apiClient.Update(operationCtx, apiServer); err != nil {

@@ -43,16 +43,16 @@ func TestTLSFallbackDiagnostics(test *testing.T) {
 		for _, testCase := range testCases {
 			test.Run(testCase.name, func(test *testing.T) {
 				if reason := tlsProfileReadErrorReason(testCase.err); reason != testCase.reason {
-					test.Fatalf("reason = %q, want %q", reason, testCase.reason)
+					test.Fatalf("FIXTURE_ASSERTION:classification[%s]", testCase.name)
 				}
 				profile := resolveTLSProfile(context.Background(), errorReader{err: testCase.err})
 				if profile == nil || !profile.watch || profile.spec != nil || profile.adherence != configv1.TLSAdherencePolicyStrictAllComponents {
-					test.Fatal("GET fallback did not preserve default/log/watch state")
+					test.Fatalf("FIXTURE_ASSERTION:fallback[%s]", testCase.name)
 				}
 			})
 		}
 		if _, err := tlsConfigFromProfile(customTLSProfile("unsupported-fixture")); err != nil {
-			test.Fatal(err)
+			test.Fatal("FIXTURE_ASSERTION:conversion")
 		}
 		apiServer := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
 		apiServer.Spec.TLSAdherence = "future-fixture"
@@ -65,7 +65,11 @@ func TestTLSFallbackDiagnostics(test *testing.T) {
 	command.Env = append(os.Environ(), "NE2740_LOG_FIXTURE=1")
 	output, err := command.CombinedOutput()
 	if err != nil {
-		test.Fatalf("isolated logging fixture failed: %v", err)
+		var fixtureNames []string
+		for _, testCase := range testCases {
+			fixtureNames = append(fixtureNames, testCase.name)
+		}
+		test.Fatalf("isolated logging fixture failed: %v; %s", err, tlsLoggingFixtureFailureDiagnostics(output, fixtureNames))
 	}
 	for _, message := range []string{"unable to fetch APIServer config, using default TLS profile", "skipping unsupported TLS group", "unknown TLS adherence policy, honoring cluster profile"} {
 		if !strings.Contains(string(output), message) {
@@ -81,5 +85,43 @@ func TestTLSFallbackDiagnostics(test *testing.T) {
 		if strings.Contains(string(output), sensitive) {
 			test.Errorf("fallback diagnostics leaked %q", sensitive)
 		}
+	}
+}
+
+func tlsLoggingFixtureFailureDiagnostics(output []byte, fixtureNames []string) string {
+	var diagnostics []string
+	for _, check := range []string{"classification", "fallback"} {
+		for _, name := range fixtureNames {
+			marker := fmt.Sprintf("%s[%s]", check, name)
+			if strings.Contains(string(output), "FIXTURE_ASSERTION:"+marker+"\n") {
+				diagnostics = append(diagnostics, marker)
+			}
+		}
+	}
+	if strings.Contains(string(output), "FIXTURE_ASSERTION:conversion\n") {
+		diagnostics = append(diagnostics, "conversion")
+	}
+	if len(diagnostics) == 0 {
+		return "no recognized fixture assertion; output redacted"
+	}
+	return "fixture assertions: " + strings.Join(diagnostics, ", ")
+}
+
+func TestTLSLoggingFixtureFailureDiagnostics(test *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{name: "known assertions with sensitive noise", output: "https://SYNTHETIC_HOST.invalid?token=SYNTHETIC_QUERY SYNTHETIC_BODY\nFIXTURE_ASSERTION:classification[transport]\nFIXTURE_ASSERTION:fallback[forbidden]\nFIXTURE_ASSERTION:conversion\n", want: "fixture assertions: classification[transport], fallback[forbidden], conversion"},
+		{name: "unknown output", output: "SYNTHETIC_BODY https://SYNTHETIC_HOST.invalid?token=SYNTHETIC_QUERY\n", want: "no recognized fixture assertion; output redacted"},
+		{name: "unknown assertion", output: "FIXTURE_ASSERTION:classification[unknown]\n", want: "no recognized fixture assertion; output redacted"},
+		{name: "marker with trailing data", output: "FIXTURE_ASSERTION:classification[transport] token=SYNTHETIC_QUERY\n", want: "no recognized fixture assertion; output redacted"},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			if got := tlsLoggingFixtureFailureDiagnostics([]byte(testCase.output), []string{"transport", "forbidden"}); got != testCase.want {
+				test.Error("fixture failure summary differs from safe expectation")
+			}
+		})
 	}
 }

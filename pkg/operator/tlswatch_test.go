@@ -9,34 +9,54 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-type tlsInformerCache struct {
-	cache.Cache
-	informer  cache.Informer
-	err       error
-	requested bool
-}
-
-func (shared *tlsInformerCache) GetInformer(_ context.Context, object client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
-	_, shared.requested = object.(*configv1.APIServer)
-	return shared.informer, shared.err
-}
-
-type tlsEventInformer struct {
-	cache.Informer
-	handler toolscache.ResourceEventHandler
-	err     error
-}
-
-func (informer *tlsEventInformer) AddEventHandler(handler toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
-	if informer.err != nil {
-		return nil, informer.err
+func TestShouldRestart(test *testing.T) {
+	test.Parallel()
+	strict := configv1.TLSAdherencePolicyStrictAllComponents
+	legacy := configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly
+	profile := customTLSProfile(configv1.TLSGroupSecP256r1)
+	versionProfile := profile.DeepCopy()
+	versionProfile.Custom.MinTLSVersion = configv1.VersionTLS13
+	cipherProfile := profile.DeepCopy()
+	cipherProfile.Custom.Ciphers = []string{"ECDHE-RSA-AES256-GCM-SHA384"}
+	invalidProfile := profile.DeepCopy()
+	invalidProfile.Custom.MinTLSVersion = "invalid"
+	for _, testCase := range []struct {
+		name             string
+		initial          *tlsProfile
+		currentAdherence configv1.TLSAdherencePolicy
+		currentProfile   *configv1.TLSSecurityProfile
+		cancel           bool
+	}{
+		{name: "identical", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: strict, currentProfile: profile},
+		{name: "group only", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: strict, currentProfile: customTLSProfile(configv1.TLSGroupSecP384r1), cancel: true},
+		{name: "minimum version", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: strict, currentProfile: versionProfile, cancel: true},
+		{name: "cipher only", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: strict, currentProfile: cipherProfile, cancel: true},
+		{name: "invalid desired policy still cancels", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: strict, currentProfile: invalidProfile, cancel: true},
+		{name: "raw group order", initial: &tlsProfile{spec: customTLSProfile(configv1.TLSGroupSecP256r1, configv1.TLSGroupSecP384r1), adherence: strict}, currentAdherence: strict, currentProfile: customTLSProfile(configv1.TLSGroupSecP384r1, configv1.TLSGroupSecP256r1), cancel: true},
+		{name: "legacy ignores profile", initial: &tlsProfile{adherence: legacy}, currentAdherence: legacy, currentProfile: profile},
+		{name: "unset to legacy", initial: &tlsProfile{}, currentAdherence: legacy, currentProfile: profile},
+		{name: "legacy to strict", initial: &tlsProfile{adherence: legacy}, currentAdherence: strict, currentProfile: profile, cancel: true},
+		{name: "strict to legacy", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: legacy, currentProfile: profile, cancel: true},
+		{name: "unknown honors", initial: &tlsProfile{spec: profile, adherence: strict}, currentAdherence: "future", currentProfile: profile},
+		{name: "fallback sentinel to legacy", initial: &tlsProfile{adherence: strict}, currentAdherence: legacy, cancel: true},
+		{name: "fallback sentinel to desired", initial: &tlsProfile{adherence: strict}, currentAdherence: strict, currentProfile: profile, cancel: true},
+		{name: "fallback sentinel to nil", initial: &tlsProfile{adherence: strict}, currentAdherence: strict},
+		{name: "nil to explicit intermediate", initial: &tlsProfile{adherence: strict}, currentAdherence: strict, currentProfile: &configv1.TLSSecurityProfile{Type: configv1.TLSProfileIntermediateType}, cancel: true},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			test.Parallel()
+			apiServer := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster", ResourceVersion: "2"}}
+			apiServer.Spec.TLSAdherence = testCase.currentAdherence
+			apiServer.Spec.TLSSecurityProfile = testCase.currentProfile
+			for range 2 {
+				if got := shouldRestart(apiServer, testCase.initial); got != testCase.cancel {
+					test.Fatalf("restart=%v, want=%v", got, testCase.cancel)
+				}
+			}
+		})
 	}
-	informer.handler = handler
-	return nil, nil
 }
 
 func TestTLSObserverRegistrationErrors(test *testing.T) {
