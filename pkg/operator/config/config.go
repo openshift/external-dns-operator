@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
@@ -150,6 +151,10 @@ func isOCP(kubeClient discovery.DiscoveryInterface) (bool, error) {
 	// In case it doesn't exist we assume that external dns is running on non OCP 4.x environment
 	resources, err := kubeClient.ServerResourcesForGroupVersion(openshiftResourceGroup + "/" + openshiftResourceVersion)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// The API group is not served at all, e.g. on vanilla Kubernetes.
+			return false, nil
+		}
 		return false, err
 	}
 
