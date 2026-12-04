@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +11,8 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
 func TestShouldRestart(test *testing.T) {
@@ -129,5 +133,106 @@ func TestTLSObserverEventsUseStartupBaseline(test *testing.T) {
 				test.Fatal("observer mutated startup baseline")
 			}
 		})
+	}
+}
+
+type tlsObserverPanicValue struct {
+	formatted *bool
+}
+
+func (value tlsObserverPanicValue) String() string {
+	*value.formatted = true
+	return "SYNTHETIC_PANIC_PAYLOAD"
+}
+
+func TestTLSObserverRecoversPanics(test *testing.T) {
+	for _, event := range []string{"Add", "Update"} {
+		for _, payload := range []string{"nil", "string", "error", "map", "object", "stringer"} {
+			test.Run(event+"/"+payload, func(test *testing.T) {
+				defer func() {
+					if recover() != nil {
+						test.Error("TLS observer callback let a controlled panic escape")
+					}
+				}()
+				formatted := false
+				var panicValue any
+				switch payload {
+				case "string":
+					panicValue = "SYNTHETIC_PANIC_PAYLOAD"
+				case "error":
+					panicValue = errors.New("SYNTHETIC_PANIC_PAYLOAD")
+				case "map":
+					panicValue = map[string]string{"token": "SYNTHETIC_PANIC_PAYLOAD"}
+				case "object":
+					panicValue = &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "SYNTHETIC_PANIC_PAYLOAD"}}
+				case "stringer":
+					panicValue = tlsObserverPanicValue{formatted: &formatted}
+				}
+				var diagnostics bytes.Buffer
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctx = ctrl.LoggerInto(ctx, zap.New(zap.WriteTo(&diagnostics)))
+				baseline := &tlsProfile{spec: customTLSProfile(configv1.TLSGroupSecP256r1), adherence: configv1.TLSAdherencePolicyStrictAllComponents, watch: true}
+				unchanged := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+				unchanged.Spec.TLSAdherence = baseline.adherence
+				unchanged.Spec.TLSSecurityProfile = baseline.spec.DeepCopy()
+				changed := unchanged.DeepCopy()
+				changed.Spec.TLSSecurityProfile = customTLSProfile(configv1.TLSGroupSecP384r1)
+				informer := &tlsEventInformer{}
+				shared := &tlsInformerCache{informer: informer}
+				calls := 0
+				if err := setupTLSProfileWatch(ctx, shared, func() {
+					calls++
+					if calls == 1 {
+						panic(panicValue)
+					}
+					cancel()
+				}, baseline); err != nil {
+					test.Fatal(err)
+				}
+				if event == "Add" {
+					informer.handler.OnAdd(changed, true)
+				} else {
+					informer.handler.OnUpdate(changed, changed)
+				}
+				if calls != 1 || ctx.Err() != nil {
+					test.Fatal("controlled callback failure changed cancellation policy")
+				}
+				var record map[string]any
+				if err := json.Unmarshal(diagnostics.Bytes(), &record); err != nil {
+					test.Fatal("expected one structured panic diagnostic")
+				}
+				if record["msg"] != "recovered panic in TLS profile observer; event processing may be incomplete" || record["level"] != "error" {
+					test.Error("panic diagnostic lost its bounded message or severity")
+				}
+				for _, key := range []string{"panic", "panicGoValue", "object", "error"} {
+					if _, exists := record[key]; exists {
+						test.Error("panic diagnostic contains an unexpected payload field")
+					}
+				}
+				if formatted || strings.Contains(diagnostics.String(), "SYNTHETIC_PANIC_PAYLOAD") {
+					test.Error("panic payload was formatted or logged")
+				}
+				loggedBytes := diagnostics.Len()
+				informer.handler.OnAdd(unchanged, false)
+				if calls != 1 || ctx.Err() != nil {
+					test.Fatal("unchanged startup baseline caused cancellation after recovery")
+				}
+				if event == "Add" {
+					informer.handler.OnUpdate(changed, changed)
+				} else {
+					informer.handler.OnAdd(changed, false)
+				}
+				if calls != 2 || ctx.Err() != context.Canceled {
+					test.Fatal("later policy event was not handled by the registered observer")
+				}
+				if diagnostics.Len() != loggedBytes {
+					test.Error("normal later events emitted another panic diagnostic")
+				}
+				if baseline.spec.Custom.Groups[0] != configv1.TLSGroupSecP256r1 {
+					test.Error("panic recovery changed the raw startup baseline")
+				}
+			})
+		}
 	}
 }

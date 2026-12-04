@@ -26,6 +26,11 @@ func setupTLSProfileWatch(ctx context.Context, sharedCache cache.Cache, cancel c
 		return fmt.Errorf("get APIServer informer: %w", err)
 	}
 	handle := func(object interface{}) {
+		defer func() {
+			if recover() != nil {
+				ctrl.LoggerFrom(ctx).WithName("tls").Error(nil, "recovered panic in TLS profile observer; event processing may be incomplete")
+			}
+		}()
 		apiServer, ok := object.(*configv1.APIServer)
 		if !ok || apiServer == nil || apiServer.Name != "cluster" {
 			return
