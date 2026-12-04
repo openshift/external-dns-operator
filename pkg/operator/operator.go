@@ -18,7 +18,6 @@ package operator
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 
 	"k8s.io/client-go/rest"
@@ -27,8 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
-	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	operatorv1beta1 "github.com/openshift/external-dns-operator/api/v1beta1"
@@ -51,6 +48,7 @@ type Operator struct {
 // +kubebuilder:rbac:groups=cloudcredential.openshift.io,resources=credentialsrequests;credentialsrequests/status;credentialsrequests/finalizers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;watch;list
 // +kubebuilder:rbac:groups=config.openshift.io,resources=infrastructures,verbs=get;list;watch
+// +kubebuilder:rbac:groups=config.openshift.io,resources=apiservers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 // local role
@@ -60,29 +58,12 @@ type Operator struct {
 // +kubebuilder:rbac:groups="",namespace=external-dns-operator,resources=pods,verbs=get;list;watch
 
 // New creates a new operator from cliCfg and opCfg.
-func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
-	webhookSrv := webhook.NewServer(webhook.Options{
-		TLSOpts: []func(config *tls.Config){
-			func(config *tls.Config) {
-				if opCfg.WebhookDisableHTTP2 {
-					config.NextProtos = []string{"http/1.1"}
-				}
-			},
-		},
-		CertDir: opCfg.CertDir,
-	})
-
-	metricsOpts := metrics.Options{
-		BindAddress:    opCfg.MetricsBindAddress,
-		SecureServing:  true,
-		CertDir:        opCfg.MetricsTLSCertDir,
-		FilterProvider: filters.WithAuthenticationAndAuthorization,
-		TLSOpts: []func(*tls.Config){
-			func(c *tls.Config) {
-				c.NextProtos = []string{"http/1.1"}
-			},
-		},
+func New(ctx context.Context, cliCfg *rest.Config, opCfg *operatorconfig.Config, cancel context.CancelFunc) (*Operator, error) {
+	profile, webhookOpts, metricsOpts, err := loadServingOptions(ctx, cliCfg, opCfg)
+	if err != nil {
+		return nil, err
 	}
+	webhookSrv := webhook.NewServer(webhookOpts)
 
 	mgrOpts := manager.Options{
 		Scheme:                 GetOperatorScheme(),
@@ -115,6 +96,10 @@ func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create manager: %w", err)
 	}
+	tlsReady, err := setupTLSProfileWatch(ctx, mgr.GetCache(), cancel, profile)
+	if err != nil {
+		return nil, fmt.Errorf("setup TLS profile watch: %w", err)
+	}
 
 	if opCfg.EnableWebhook {
 		if err = (&operatorv1beta1.ExternalDNS{}).SetupWebhookWithManager(mgr, opCfg.IsOpenShift); err != nil {
@@ -129,6 +114,11 @@ func New(cliCfg *rest.Config, opCfg *operatorconfig.Config) (*Operator, error) {
 
 	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
 		return nil, fmt.Errorf("unable to setup ready check: %w", err)
+	}
+	if tlsReady != nil {
+		if err := mgr.AddReadyzCheck("tls-profile", tlsReady); err != nil {
+			return nil, fmt.Errorf("unable to setup TLS profile ready check: %w", err)
+		}
 	}
 
 	if err = opCfg.FillPlatformDetails(context.TODO(), mgr.GetClient()); err != nil {
