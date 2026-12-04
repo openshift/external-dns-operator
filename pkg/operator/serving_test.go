@@ -139,7 +139,7 @@ func TestNewRejectsTLSProfileErrors(test *testing.T) {
 		config  *rest.Config
 		message string
 	}{
-		{name: "fatal client construction", config: &rest.Config{Host: "https://unused.invalid", TLSClientConfig: rest.TLSClientConfig{CAData: []byte("not a certificate")}}, message: "resolve TLS profile: create TLS config client:"},
+		{name: "fatal discovery client construction", config: &rest.Config{Host: "https://unused.invalid", TLSClientConfig: rest.TLSClientConfig{CAData: []byte("not a certificate")}}, message: "resolve TLS profile: create TLS discovery client:"},
 		{name: "invalid honored minimum", config: tlsStartupFixture(test, invalid, http.StatusOK), message: "convert TLS profile: invalid TLS version"},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
@@ -160,31 +160,69 @@ func TestLoadServingOptionsDefaults(test *testing.T) {
 		openShift bool
 		adherence configv1.TLSAdherencePolicy
 		status    int
+		profile   *configv1.TLSSecurityProfile
+		retained  bool
 	}{
 		{name: "non OpenShift"},
-		{name: "unset adherence", openShift: true, status: http.StatusOK},
-		{name: "legacy", openShift: true, adherence: configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly, status: http.StatusOK},
+		{name: "unset adherence", openShift: true, status: http.StatusOK, profile: customTLSProfile()},
+		{name: "legacy", openShift: true, adherence: configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly, status: http.StatusOK, profile: customTLSProfile()},
 		{name: "GET fallback", openShift: true, status: http.StatusForbidden},
+		{name: "honored nil", openShift: true, adherence: configv1.TLSAdherencePolicyStrictAllComponents, status: http.StatusOK},
+		{name: "honored unknown type", openShift: true, adherence: configv1.TLSAdherencePolicyStrictAllComponents, status: http.StatusOK, profile: &configv1.TLSSecurityProfile{Type: "unknown"}, retained: true},
+		{name: "honored missing Custom", openShift: true, adherence: configv1.TLSAdherencePolicyStrictAllComponents, status: http.StatusOK, profile: &configv1.TLSSecurityProfile{Type: configv1.TLSProfileCustomType}, retained: true},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
 			var cliCfg *rest.Config
 			if testCase.openShift {
 				apiServer := &configv1.APIServer{TypeMeta: metav1.TypeMeta{APIVersion: configv1.GroupVersion.String(), Kind: "APIServer"}, ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
 				apiServer.Spec.TLSAdherence = testCase.adherence
-				apiServer.Spec.TLSSecurityProfile = customTLSProfile(configv1.TLSGroupSecP256r1)
+				apiServer.Spec.TLSSecurityProfile = testCase.profile
 				cliCfg = tlsStartupFixture(test, apiServer, testCase.status)
 			}
 			profile, webhookOpts, metricsOpts, err := loadServingOptions(context.Background(), cliCfg, &operatorconfig.Config{IsOpenShift: testCase.openShift})
-			if err != nil || profile == nil || profile.watch != testCase.openShift || profile.spec != nil {
+			if err != nil || profile == nil || profile.watch != testCase.openShift || (profile.spec != nil) != testCase.retained {
 				test.Fatalf("startup profile=%+v error=%v", profile, err)
+			}
+			if testCase.retained && !reflect.DeepEqual(profile.spec, testCase.profile) {
+				test.Fatal("fallback conversion changed the raw honored startup baseline")
 			}
 			for _, options := range [][]func(*tls.Config){webhookOpts.TLSOpts, metricsOpts.TLSOpts} {
 				config := &tls.Config{}
 				for _, option := range options {
 					option(config)
 				}
-				if config.MinVersion != tls.VersionTLS13 {
-					test.Fatalf("fallback minimum=%d, want Modern", config.MinVersion)
+				if config.MinVersion != tls.VersionTLS12 {
+					test.Fatalf("fallback minimum=%d, want Intermediate", config.MinVersion)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadServingOptionsHonorsNamedProfiles(test *testing.T) {
+	for _, testCase := range []struct {
+		profileType configv1.TLSProfileType
+		minimum     uint16
+	}{
+		{profileType: configv1.TLSProfileOldType, minimum: tls.VersionTLS10},
+		{profileType: configv1.TLSProfileIntermediateType, minimum: tls.VersionTLS12},
+		{profileType: configv1.TLSProfileModernType, minimum: tls.VersionTLS13},
+	} {
+		test.Run(string(testCase.profileType), func(test *testing.T) {
+			apiServer := &configv1.APIServer{TypeMeta: metav1.TypeMeta{APIVersion: configv1.GroupVersion.String(), Kind: "APIServer"}, ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+			apiServer.Spec.TLSAdherence = configv1.TLSAdherencePolicyStrictAllComponents
+			apiServer.Spec.TLSSecurityProfile = &configv1.TLSSecurityProfile{Type: testCase.profileType}
+			profile, webhookOpts, metricsOpts, err := loadServingOptions(context.Background(), tlsStartupFixture(test, apiServer, http.StatusOK), &operatorconfig.Config{IsOpenShift: true})
+			if err != nil || profile == nil || !reflect.DeepEqual(profile.spec, apiServer.Spec.TLSSecurityProfile) {
+				test.Fatal("explicit named profile baseline was not retained")
+			}
+			for endpoint, options := range map[string][]func(*tls.Config){"webhook": webhookOpts.TLSOpts, "metrics": metricsOpts.TLSOpts} {
+				applied := &tls.Config{}
+				for _, option := range options {
+					option(applied)
+				}
+				if applied.MinVersion != testCase.minimum {
+					test.Fatalf("%s did not preserve the explicit %s minimum", endpoint, testCase.profileType)
 				}
 			}
 		})

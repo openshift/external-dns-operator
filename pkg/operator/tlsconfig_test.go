@@ -17,10 +17,10 @@ func TestTLSConfigFromProfile(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if defaults.MinVersion != tls.VersionTLS13 {
-		test.Fatalf("default minimum version=%d, want TLS 1.3", defaults.MinVersion)
+	if defaults.MinVersion != tls.VersionTLS12 {
+		test.Fatalf("default minimum version=%d, want TLS 1.2", defaults.MinVersion)
 	}
-	for _, profileType := range []configv1.TLSProfileType{configv1.TLSProfileModernType, "unknown", configv1.TLSProfileCustomType, ""} {
+	for _, profileType := range []configv1.TLSProfileType{configv1.TLSProfileIntermediateType, "unknown", configv1.TLSProfileCustomType, ""} {
 		test.Run(string(profileType), func(test *testing.T) {
 			test.Parallel()
 			config, err := tlsConfigFromProfile(&configv1.TLSSecurityProfile{Type: profileType})

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
@@ -55,8 +56,17 @@ func (shared *tlsInformerCache) GetInformer(_ context.Context, object client.Obj
 
 type tlsEventInformer struct {
 	cache.Informer
-	handler toolscache.ResourceEventHandler
-	err     error
+	handler      toolscache.ResourceEventHandler
+	err          error
+	registration *tlsEventRegistration
+}
+
+type tlsEventRegistration struct {
+	synced atomic.Bool
+}
+
+func (registration *tlsEventRegistration) HasSynced() bool {
+	return registration.synced.Load()
 }
 
 func (informer *tlsEventInformer) AddEventHandler(handler toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
@@ -64,12 +74,16 @@ func (informer *tlsEventInformer) AddEventHandler(handler toolscache.ResourceEve
 		return nil, informer.err
 	}
 	informer.handler = handler
-	return nil, nil
+	if informer.registration == nil {
+		informer.registration = &tlsEventRegistration{}
+	}
+	return informer.registration, nil
 }
 
 type tlsHandlerTrackingCache struct {
 	cache.Cache
-	registration toolscache.ResourceEventHandlerRegistration
+	registration    toolscache.ResourceEventHandlerRegistration
+	afterInitialAdd func()
 }
 
 func (shared *tlsHandlerTrackingCache) GetInformer(ctx context.Context, object client.Object, options ...cache.InformerGetOption) (cache.Informer, error) {
@@ -77,15 +91,29 @@ func (shared *tlsHandlerTrackingCache) GetInformer(ctx context.Context, object c
 	if err != nil {
 		return nil, err
 	}
-	return &tlsHandlerTrackingInformer{Informer: informer, registration: &shared.registration}, nil
+	return &tlsHandlerTrackingInformer{Informer: informer, registration: &shared.registration, afterInitialAdd: shared.afterInitialAdd}, nil
 }
 
 type tlsHandlerTrackingInformer struct {
 	cache.Informer
-	registration *toolscache.ResourceEventHandlerRegistration
+	registration    *toolscache.ResourceEventHandlerRegistration
+	afterInitialAdd func()
 }
 
 func (informer *tlsHandlerTrackingInformer) AddEventHandler(handler toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	if informer.afterInitialAdd != nil {
+		original := handler
+		handler = toolscache.ResourceEventHandlerDetailedFuncs{
+			AddFunc: func(object interface{}, initial bool) {
+				original.OnAdd(object, initial)
+				if initial {
+					informer.afterInitialAdd()
+				}
+			},
+			UpdateFunc: original.OnUpdate,
+			DeleteFunc: original.OnDelete,
+		}
+	}
 	registration, err := informer.Informer.AddEventHandler(handler)
 	if err == nil {
 		*informer.registration = registration

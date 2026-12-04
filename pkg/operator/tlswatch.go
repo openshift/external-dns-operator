@@ -2,13 +2,16 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 
 	configv1 "github.com/openshift/api/config/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 )
 
 func shouldRestart(observed *configv1.APIServer, baseline *tlsProfile) bool {
@@ -17,13 +20,13 @@ func shouldRestart(observed *configv1.APIServer, baseline *tlsProfile) bool {
 		(honor && !reflect.DeepEqual(observed.Spec.TLSSecurityProfile, baseline.spec))
 }
 
-func setupTLSProfileWatch(ctx context.Context, sharedCache cache.Cache, cancel context.CancelFunc, initial *tlsProfile) error {
+func setupTLSProfileWatch(ctx context.Context, sharedCache cache.Cache, cancel context.CancelFunc, initial *tlsProfile) (healthz.Checker, error) {
 	if !initial.watch {
-		return nil
+		return nil, nil
 	}
 	informer, err := sharedCache.GetInformer(ctx, &configv1.APIServer{})
 	if err != nil {
-		return fmt.Errorf("get APIServer informer: %w", err)
+		return nil, fmt.Errorf("get APIServer informer: %w", err)
 	}
 	handle := func(object interface{}) {
 		defer func() {
@@ -41,13 +44,19 @@ func setupTLSProfileWatch(ctx context.Context, sharedCache cache.Cache, cancel c
 			cancel()
 		}
 	}
-	if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+	registration, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc: handle,
 		UpdateFunc: func(_, newObject interface{}) {
 			handle(newObject)
 		},
-	}); err != nil {
-		return fmt.Errorf("register APIServer handler: %w", err)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("register APIServer handler: %w", err)
 	}
-	return nil
+	return func(_ *http.Request) error {
+		if !registration.HasSynced() {
+			return errors.New("TLS profile observer initial events have not synced")
+		}
+		return nil
+	}, nil
 }

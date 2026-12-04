@@ -64,10 +64,7 @@ func TestResolveTLSProfile(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			wantVersion := uint16(tls.VersionTLS13)
-			if testCase.selected {
-				wantVersion = tls.VersionTLS12
-			}
+			wantVersion := uint16(tls.VersionTLS12)
 			if policy.MinVersion != wantVersion {
 				test.Fatalf("selected minimum=%d want=%d", policy.MinVersion, wantVersion)
 			}
@@ -107,11 +104,11 @@ func TestNonOpenShiftSkipsTLSProfile(test *testing.T) {
 			if err != nil || profile == nil || profile.watch || profile.spec != nil {
 				test.Fatalf("non-OpenShift loaded centralized profile: %+v %v", profile, err)
 			}
-			if err := setupTLSProfileWatch(context.Background(), nil, nil, profile); err != nil {
+			if ready, err := setupTLSProfileWatch(context.Background(), nil, nil, profile); err != nil || ready != nil {
 				test.Fatal(err)
 			}
 			policy, err := tlsConfigFromProfile(profile.spec)
-			if err != nil || policy.MinVersion != tls.VersionTLS13 {
+			if err != nil || policy.MinVersion != tls.VersionTLS12 {
 				test.Fatalf("non-OpenShift default differs: %+v %v", policy, err)
 			}
 		})
@@ -153,7 +150,8 @@ func TestLoadTLSProfileHTTP(test *testing.T) {
 				switch request.URL.Path {
 				case "/apis/config.openshift.io/v1":
 					discoveryReads.Add(1)
-					status = http.StatusForbidden
+					status = http.StatusOK
+					body = &metav1.APIResourceList{GroupVersion: configv1.GroupVersion.String(), APIResources: []metav1.APIResource{{Name: "apiservers", Kind: "APIServer"}}}
 				case "/apis/config.openshift.io/v1/apiservers/cluster":
 					singletonReads.Add(1)
 				default:
@@ -175,12 +173,12 @@ func TestLoadTLSProfileHTTP(test *testing.T) {
 			if !profile.watch {
 				test.Fatalf("watch=%v", profile.watch)
 			}
-			if singletonReads.Load() != 1 || discoveryReads.Load() != 0 {
+			if singletonReads.Load() != 1 || discoveryReads.Load() != 1 {
 				test.Fatalf("singleton reads=%d discovery reads=%d", singletonReads.Load(), discoveryReads.Load())
 			}
 			policy, err := tlsConfigFromProfile(profile.spec)
-			if err != nil || policy.MinVersion != tls.VersionTLS13 {
-				test.Fatalf("read/default path did not select Modern: %+v %v", policy, err)
+			if err != nil || policy.MinVersion != tls.VersionTLS12 {
+				test.Fatalf("read/default path did not select Intermediate: %+v %v", policy, err)
 			}
 		})
 	}

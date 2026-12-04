@@ -110,10 +110,11 @@ func TestTLSPolicyHandshakeConstraints(test *testing.T) {
 	}{
 		{name: "custom TLS12", version: tls.VersionTLS12, profile: customTLSProfile(configv1.TLSGroupSecP256r1)},
 		{name: "custom TLS13", version: tls.VersionTLS13, profile: customTLSProfile(configv1.TLSGroupSecP256r1)},
-		{name: "Modern default", version: tls.VersionTLS13},
+		{name: "Intermediate default", version: tls.VersionTLS12},
+		{name: "explicit Modern", version: tls.VersionTLS13, profile: &configv1.TLSSecurityProfile{Type: configv1.TLSProfileModernType}},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
-			if testCase.profile != nil && testCase.version == tls.VersionTLS13 {
+			if testCase.profile != nil && testCase.profile.Custom != nil && testCase.version == tls.VersionTLS13 {
 				testCase.profile.Custom.MinTLSVersion = configv1.VersionTLS13
 			}
 			server := startPolicyServer(test, testCase.profile)
@@ -125,7 +126,7 @@ func TestTLSPolicyHandshakeConstraints(test *testing.T) {
 				test.Fatalf("positive handshake lost version/ALPN: %+v", state)
 			}
 			for _, denied := range []string{"version", "group", "cipher"} {
-				if denied == "group" && testCase.profile == nil || denied == "cipher" && testCase.version == tls.VersionTLS13 {
+				if denied == "group" && (testCase.profile == nil || testCase.profile.Type != configv1.TLSProfileCustomType) || denied == "cipher" && testCase.version == tls.VersionTLS13 {
 					continue
 				}
 				test.Run(denied, func(test *testing.T) {
@@ -137,6 +138,9 @@ func TestTLSPolicyHandshakeConstraints(test *testing.T) {
 						client.CurvePreferences = []tls.CurveID{tls.CurveP384}
 					case "cipher":
 						client.CipherSuites = []uint16{tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384}
+						if testCase.profile == nil {
+							client.CipherSuites = []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}
+						}
 					}
 					handshakePolicyServer(test, server, client, false)
 				})
@@ -335,7 +339,7 @@ func testTLSObserverManagers(test *testing.T, initialReadFailed, rejectWatchList
 		if initialReadFailed {
 			initial.spec = nil
 		}
-		if err := setupTLSProfileWatch(ctx, manager.GetCache(), cancel, initial); err != nil {
+		if _, err := setupTLSProfileWatch(ctx, manager.GetCache(), cancel, initial); err != nil {
 			test.Fatal(err)
 		}
 		go func() { finished <- (&Operator{manager: manager}).Start(ctx) }()

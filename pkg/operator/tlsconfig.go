@@ -9,7 +9,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-const defaultTLSProfileType = configv1.TLSProfileModernType
+const defaultTLSProfileType = configv1.TLSProfileIntermediateType
 
 var tlsGroupToCurveID = map[configv1.TLSGroup]tls.CurveID{
 	configv1.TLSGroupX25519:         tls.X25519,

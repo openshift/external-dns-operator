@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,7 +70,6 @@ func New(ctx context.Context, cliCfg *rest.Config, opCfg *operatorconfig.Config,
 		Metrics:                metricsOpts,
 		HealthProbeBindAddress: opCfg.HealthProbeBindAddress,
 		Cache: cache.Options{
-			DefaultEnableWatchBookmarks: ptr.To(true),
 			DefaultNamespaces: map[string]cache.Config{
 				opCfg.OperatorNamespace: {},
 				opCfg.OperandNamespace:  {},
@@ -98,7 +96,8 @@ func New(ctx context.Context, cliCfg *rest.Config, opCfg *operatorconfig.Config,
 	if err != nil {
 		return nil, fmt.Errorf("failed to create manager: %w", err)
 	}
-	if err := setupTLSProfileWatch(ctx, mgr.GetCache(), cancel, profile); err != nil {
+	tlsReady, err := setupTLSProfileWatch(ctx, mgr.GetCache(), cancel, profile)
+	if err != nil {
 		return nil, fmt.Errorf("setup TLS profile watch: %w", err)
 	}
 
@@ -115,6 +114,11 @@ func New(ctx context.Context, cliCfg *rest.Config, opCfg *operatorconfig.Config,
 
 	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
 		return nil, fmt.Errorf("unable to setup ready check: %w", err)
+	}
+	if tlsReady != nil {
+		if err := mgr.AddReadyzCheck("tls-profile", tlsReady); err != nil {
+			return nil, fmt.Errorf("unable to setup TLS profile ready check: %w", err)
+		}
 	}
 
 	if err = opCfg.FillPlatformDetails(context.TODO(), mgr.GetClient()); err != nil {

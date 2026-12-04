@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -12,8 +14,42 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
+
+func TestTLSObserverReadiness(test *testing.T) {
+	informer := &tlsEventInformer{}
+	shared := &tlsInformerCache{informer: informer}
+	profile := &tlsProfile{watch: true}
+	ready, err := setupTLSProfileWatch(context.Background(), shared, func() { test.Error("unchanged policy cancelled the manager") }, profile)
+	if err != nil || ready == nil {
+		test.Fatalf("readiness setup failed: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	handler := &healthz.Handler{Checks: map[string]healthz.Checker{"webhook": healthz.Ping, "tls-profile": ready}}
+	readyz := http.StripPrefix("/readyz", handler)
+	response := httptest.NewRecorder()
+	readyz.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError {
+		test.Fatal("readyz passed before the TLS handler registration synced")
+	}
+	if err := healthz.Ping(request); err != nil {
+		test.Fatal("TLS readiness changed liveness")
+	}
+	informer.registration.synced.Store(true)
+	response = httptest.NewRecorder()
+	readyz.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		test.Fatal("readyz failed after the TLS handler registration synced")
+	}
+	unchanged := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+	informer.handler.OnAdd(unchanged, true)
+	informer.handler.OnUpdate(unchanged, unchanged)
+	if err := ready(request); err != nil {
+		test.Fatal("normal events changed the initial-sync readiness check")
+	}
+}
 
 func TestShouldRestart(test *testing.T) {
 	test.Parallel()
@@ -77,14 +113,17 @@ func TestTLSObserverRegistrationErrors(test *testing.T) {
 		test.Run(testCase.name, func(test *testing.T) {
 			informer := &tlsEventInformer{err: testCase.addError}
 			shared := &tlsInformerCache{informer: informer, err: testCase.getError}
-			err := setupTLSProfileWatch(context.Background(), shared, func() { test.Error("registration failure cancelled manager") }, &tlsProfile{watch: true})
+			ready, err := setupTLSProfileWatch(context.Background(), shared, func() { test.Error("registration failure cancelled manager") }, &tlsProfile{watch: true})
 			if !errors.Is(err, failure) || !strings.HasPrefix(err.Error(), testCase.message) || !shared.requested || informer.handler != nil {
 				test.Fatalf("registration error=%v requested=%v handler=%v", err, shared.requested, informer.handler)
+			}
+			if ready != nil {
+				test.Fatal("registration failure returned a readiness check")
 			}
 		})
 	}
 	shared := &tlsInformerCache{}
-	if err := setupTLSProfileWatch(context.Background(), shared, nil, &tlsProfile{}); err != nil || shared.requested {
+	if ready, err := setupTLSProfileWatch(context.Background(), shared, nil, &tlsProfile{}); err != nil || shared.requested || ready != nil {
 		test.Fatalf("disabled observer registered informer: %v", err)
 	}
 }
@@ -122,7 +161,7 @@ func TestTLSObserverEventsUseStartupBaseline(test *testing.T) {
 			informer := &tlsEventInformer{}
 			shared := &tlsInformerCache{informer: informer}
 			cancellations := 0
-			if err := setupTLSProfileWatch(context.Background(), shared, func() { cancellations++ }, baseline); err != nil {
+			if _, err := setupTLSProfileWatch(context.Background(), shared, func() { cancellations++ }, baseline); err != nil {
 				test.Fatal(err)
 			}
 			testCase.event(informer.handler)
@@ -181,7 +220,7 @@ func TestTLSObserverRecoversPanics(test *testing.T) {
 				informer := &tlsEventInformer{}
 				shared := &tlsInformerCache{informer: informer}
 				calls := 0
-				if err := setupTLSProfileWatch(ctx, shared, func() {
+				if _, err := setupTLSProfileWatch(ctx, shared, func() {
 					calls++
 					if calls == 1 {
 						panic(panicValue)

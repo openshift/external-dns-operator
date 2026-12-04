@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,9 +18,64 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
+
+func TestTLSNonHonorDiagnostics(test *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		adherence configv1.TLSAdherencePolicy
+		mode      string
+		readError error
+	}{
+		{name: "unset", mode: "NoOpinion"},
+		{name: "legacy", adherence: configv1.TLSAdherencePolicyLegacyAdheringComponentsOnly, mode: "LegacyAdheringComponentsOnly"},
+		{name: "honored", adherence: configv1.TLSAdherencePolicyStrictAllComponents},
+		{name: "unknown honored", adherence: "future-fixture"},
+		{name: "failed read", readError: errors.New("SYNTHETIC_BODY")},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			var output bytes.Buffer
+			ctx := ctrl.LoggerInto(context.Background(), zap.New(zap.WriteTo(&output)))
+			apiServer := &configv1.APIServer{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+			apiServer.Spec.TLSAdherence = testCase.adherence
+			apiServer.Spec.TLSSecurityProfile = customTLSProfile("SYNTHETIC_BODY")
+			var reader client.Reader = fake.NewClientBuilder().WithScheme(GetOperatorScheme()).WithObjects(apiServer).Build()
+			if testCase.readError != nil {
+				reader = errorReader{err: testCase.readError}
+			}
+			profile := resolveTLSProfile(ctx, reader)
+			if testCase.mode == "" {
+				if output.Len() != 0 {
+					test.Fatal("nonhonor startup message emitted outside a successful nonhonored read")
+				}
+				return
+			}
+			var record map[string]any
+			if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+				test.Fatal("expected exactly one structured startup diagnostic")
+			}
+			if record["msg"] != "cluster TLS profile is not honored, using default TLS profile" || record["level"] != "info" || record["adherence"] != testCase.mode || record["profile"] != "Intermediate" {
+				test.Fatal("startup nonhonor diagnostic is missing its fixed decision fields")
+			}
+			if strings.Contains(output.String(), "SYNTHETIC_BODY") {
+				test.Fatal("nonhonor diagnostic leaked the profile")
+			}
+			initialBytes := output.Len()
+			informer := &tlsEventInformer{}
+			if _, err := setupTLSProfileWatch(ctx, &tlsInformerCache{informer: informer}, func() { test.Error("ignored profile cancelled manager") }, profile); err != nil {
+				test.Fatal(err)
+			}
+			informer.handler.OnAdd(apiServer, true)
+			informer.handler.OnUpdate(apiServer, apiServer)
+			if output.Len() != initialBytes {
+				test.Fatal("observer repeated the startup nonhonor diagnostic")
+			}
+		})
+	}
+}
 
 func TestTLSFallbackDiagnostics(test *testing.T) {
 	testCases := []struct {
