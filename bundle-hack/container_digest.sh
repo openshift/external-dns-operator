@@ -1,6 +1,6 @@
 # Do not remove comment lines, they are there to reduce conflicts
 # Operator
-export OPERATOR_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8-operator@sha256:fb059ded88a2d8339e0d5beb97c75501f9695e4d9faba6a9ba98133b10e7a681'
+export OPERATOR_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8-operator@sha256:2a0f064ae30c6c264468737c381caede093de4ff2f2c428b99717e80f25875d2'
 # Controller
 export OPERAND_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8@sha256:c953abb8ed85dd8c85094a011e125e0e63a048235abf5732c4a56fea52798c4e'
 # kube-rbac-proxy
