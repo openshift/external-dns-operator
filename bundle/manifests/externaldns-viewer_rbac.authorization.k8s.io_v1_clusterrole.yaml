@@ -5,16 +5,16 @@ metadata:
   name: externaldns-viewer
 rules:
 - apiGroups:
-  - operator.openshift.io
+  - externaldns.olm.openshift.io
   resources:
-  - externaldns
+  - externaldnses
   verbs:
   - get
   - list
   - watch
 - apiGroups:
-  - operator.openshift.io
+  - externaldns.olm.openshift.io
   resources:
-  - externaldns/status
+  - externaldnses/status
   verbs:
   - get

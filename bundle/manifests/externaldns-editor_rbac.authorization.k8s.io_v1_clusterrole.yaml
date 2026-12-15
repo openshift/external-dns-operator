@@ -7,7 +7,7 @@ rules:
 - apiGroups:
   - externaldns.olm.openshift.io
   resources:
-  - externaldns
+  - externaldnses
   verbs:
   - create
   - delete
@@ -19,6 +19,6 @@ rules:
 - apiGroups:
   - externaldns.olm.openshift.io
   resources:
-  - externaldns/status
+  - externaldnses/status
   verbs:
   - get
