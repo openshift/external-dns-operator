@@ -35,7 +35,7 @@ RUN GOEXPERIMENT=strictfipsruntime make build-operator
 # Package the manager binary on a distroless static base.
 # The binary uses Go's native FIPS 140-3 module (no OpenSSL), so it needs no
 # RPMs and can run on a minimal Red Hat Hardened Image static base.
-FROM registry.access.redhat.com/hi/static:latest@sha256:cac22d5a26d90c14801f8e48cc99dcb8a08f270cdc9ebaa205ac5b29f8a3d2fa
+FROM registry.access.redhat.com/hi/static:latest@sha256:a40de62106cb9a119a7877dd1ebfa91ba7a3e6f1b300ee6cb299eaa48e348d3d
 LABEL maintainer="Red Hat, Inc."
 LABEL com.redhat.component="external-dns-operator-container"
 LABEL name="edo/external-dns-rhel9-operator"
