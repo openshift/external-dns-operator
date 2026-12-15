@@ -2,7 +2,7 @@
 # Operator
 export OPERATOR_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8-operator@sha256:2a0f064ae30c6c264468737c381caede093de4ff2f2c428b99717e80f25875d2'
 # Controller
-export OPERAND_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8@sha256:c953abb8ed85dd8c85094a011e125e0e63a048235abf5732c4a56fea52798c4e'
+export OPERAND_IMAGE_PULLSPEC='registry.redhat.io/edo/external-dns-rhel8@sha256:6eb4a95a9ad30c235fc8f5a1cb79963cd96e4b920e9aaa00ed52e5dc4a9db131'
 # kube-rbac-proxy
 # Latest version of v4.15 tag is used.
 # Catalog link (health grade B): https://catalog.redhat.com/en/software/containers/openshift4/ose-kube-rbac-proxy/5cdb2634dd19c778293b4d98?image=6af2e9186f432953c6dbd80b
