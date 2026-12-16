@@ -181,19 +181,16 @@ install: manifests ## Install CRDs into the K8s cluster specified in ~/.kube/con
 uninstall: manifests ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | kubectl delete -f -
 
+# Operator image reference in config/manager, replaced with $(IMG) when deploying.
+MANAGER_IMAGE_REF := quay.io/openshift/origin-external-dns-operator:latest
+
+# config/dev adds the non-OLM bits (webhook cert volume, insecure ServiceMonitor) on top of
+# config/default; the image is substituted in the rendered output so no tracked file is modified.
 deploy: manifests ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	# do not commit the following 2 changes
-	cd config/manager && $(KUSTOMIZE) edit set image quay.io/openshift/origin-external-dns-operator=${IMG}
-	# webhook volume and service are added explicilty so that they don't land in the bundle where it's managed by OLM
-	cd config/default && $(KUSTOMIZE) edit add patch --path=manager_webhook_volume_patch.yaml
-	# disable tls config in service monitor
-	cd config/prometheus && $(KUSTOMIZE) edit add patch --path=insecure_tls_patch.yaml
-	# consume certificate from the service serving certificate
-	cd config/default && $(KUSTOMIZE) edit add patch --path=manager_insecure_tls_auth_proxy_patch.yaml
-	$(KUSTOMIZE) build config/default | kubectl apply -f -
+	$(KUSTOMIZE) build config/dev | sed 's|$(MANAGER_IMAGE_REF)|$(IMG)|g' | kubectl apply -f -
 
 undeploy: ## Undeploy controller from the K8s cluster specified in ~/.kube/config.
-	$(KUSTOMIZE) build config/default | kubectl delete -f -
+	$(KUSTOMIZE) build config/dev | kubectl delete --ignore-not-found -f -
 
 .PHONY: bundle
 bundle: $(OPERATOR_SDK_BIN) manifests
