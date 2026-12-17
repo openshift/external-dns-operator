@@ -84,6 +84,13 @@ spec:
       default: "3"
       type: string
     - description: |
+        Force the architecture of the provisioned ephemeral cluster (e.g. "amd64").
+        When empty, the architecture is selected by the pick-cluster-arch step
+        based on the architectures supported by the bundle image.
+      name: CLUSTER_ARCH
+      default: ""
+      type: string
+    - description: |
         The directory inside the FBC fragment image that contains the catalog configuration.
         This value is used in the CatalogSource's extractContent.catalogDir field.
       name: CATALOG_DIR
@@ -367,10 +374,13 @@ spec:
         results:
           - name: ocpVersion
             value: "$(steps.pick-cluster-version.results.ocpVersion)"
+          # arch and awsInstanceType are emitted by the apply-cluster-arch step
+          # below (written to /tekton/results/) so that the CLUSTER_ARCH
+          # parameter can override the arch picked from the bundle image.
           - name: arch
-            value: "$(steps.pick-cluster-arch.results.arch)"
+            description: Architecture of the cluster to provision.
           - name: awsInstanceType
-            value: "$(steps.pick-cluster-arch.results.awsInstanceType)"
+            description: AWS instance type matching the provisioned architecture.
         steps:
           - name: pick-cluster-version
             ref:
@@ -398,6 +408,35 @@ spec:
             params:
               - name: bundleImage
                 value: "$(tasks.get-unreleased-bundle.results.unreleasedBundle)"
+          - name: apply-cluster-arch
+            image: quay.io/konflux-ci/konflux-test:v1.5.14@sha256:1acef23484d59fcbfc5efd943c696fdf19cbc6232e534a12d63edfe37016fd89
+            env:
+              - name: CLUSTER_ARCH
+                value: "$(params.CLUSTER_ARCH)"
+              - name: SELECTED_ARCH
+                value: "$(steps.pick-cluster-arch.results.arch)"
+              - name: SELECTED_AWS_INSTANCE_TYPE
+                value: "$(steps.pick-cluster-arch.results.awsInstanceType)"
+            script: |
+              #!/usr/bin/env bash
+              set -o errexit -o nounset -o pipefail
+
+              # The awsInstanceType must match the provisioned architecture.
+              instance_type_for() {
+                case "$1" in
+                  arm64) echo "m6g.large" ;;
+                  *) echo "m5.large" ;;
+                esac
+              }
+
+              if [[ -n "$CLUSTER_ARCH" ]]; then
+                echo "Using cluster architecture forced via the CLUSTER_ARCH parameter: $CLUSTER_ARCH"
+                printf "%s" "$CLUSTER_ARCH" > /tekton/results/arch
+                printf "%s" "$(instance_type_for "$CLUSTER_ARCH")" > /tekton/results/awsInstanceType
+                exit 0
+              fi
+              printf "%s" "$SELECTED_ARCH" > /tekton/results/arch
+              printf "%s" "$SELECTED_AWS_INSTANCE_TYPE" > /tekton/results/awsInstanceType
     - name: provision-cluster
       runAfter:
         - pick-cluster-params
