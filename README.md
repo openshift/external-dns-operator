@@ -17,6 +17,26 @@ The `ExternalDNS` Operator allows you to deploy and manage [ExternalDNS](https:/
 ## Deploying the `ExternalDNS` Operator
 The following procedure describes how to deploy the `ExternalDNS` Operator for AWS.     
 
+### Building the Operator binary with FIPS 140-3
+
+`make build` produces a statically linked binary that uses Go's native FIPS 140-3
+cryptographic module instead of the former OpenSSL-backed FIPS build:
+
+- `CGO_ENABLED=0` produces a fully static binary with no cgo/OpenSSL dependency.
+- `GOFIPS140=certified` embeds the CMVP-certified Go cryptographic module (the
+  `v1.0.0-c2097c7c` snapshot) and bakes `DefaultGODEBUG=fips140=on`.
+- The `certified` alias requires Go 1.26.4 or newer. This is pinned with a
+  `toolchain go1.26.4` directive in `go.mod`, so `GOTOOLCHAIN=auto` (the default)
+  selects a compatible toolchain automatically; no manual toolchain setup is needed.
+- Container builds (`Dockerfile`, `Containerfile.external-dns-operator`,
+  `drift-cache/Dockerfile`) additionally set the Red Hat go-toolset-only
+  `GOEXPERIMENT=strictfipsruntime` so the shipped binary aborts if it cannot
+  operate in FIPS mode on a FIPS-enabled host.
+
+The effective FIPS mode is recorded in the binary and can be inspected with
+`go version -m bin/external-dns-operator`; it is also logged at startup via
+`crypto/fips140.Enabled()`.
+
 ### Preparing the environment
 Prepare your environment for the installation commands.
 
@@ -229,6 +249,54 @@ Prepare your environment for the installation commands.
    ```sh
    make test-e2e
    ```
+
+### STS and shared VPC clusters
+
+Some cluster configurations need a dedicated suite because their cluster setup and
+AWS prerequisites differ from the default AWS run:
+
+- `make test-e2e-sts` covers [OCP-74949](https://issues.redhat.com/browse/OCP-74949):
+  AWS STS / web-identity authentication of the ExternalDNS operand. It skips
+  unless the cluster is AWS and `authentication.config/cluster` reports a
+  `serviceAccountIssuer`, then bootstraps an IAM role that trusts the cluster OIDC
+  provider for the operand service account (`system:serviceaccount:<operand-ns>:external-dns-<cr-name>`).
+  It creates the `aws-sts-creds` secret whose `credentials` key contains
+  `role_arn` and `web_identity_token_file = /var/run/secrets/openshift/serviceaccount/token`,
+  then verifies that ExternalDNS creates and removes a record in the cluster private
+  zone. The harness credentials must be allowed to create and delete IAM roles and
+  to read/change Route53 in the cluster account. A companion `openshift/release`
+  change wires the suite to the optional `e2e-aws-sts-operator` job
+  (`/test e2e-aws-sts-operator`); until that lands, run it with `make test-e2e-sts`.
+  On OpenShift CI the job takes credentials from the cluster profile
+  (`AWS_SHARED_CREDENTIALS_FILE` / `${CLUSTER_PROFILE_DIR}/.awscred`); on Mint-mode
+  clusters it falls back to the `kube-system/aws-creds` secret. Local runs use the
+  standard AWS environment/profile.
+
+  To run it locally against an AWS STS cluster:
+
+  ```sh
+  export KUBECONFIG=/path/to/sts-cluster/kubeconfig
+  export DNS_PROVIDER=AWS
+  export AWS_ACCESS_KEY_ID=...
+  export AWS_SECRET_ACCESS_KEY=...
+  # required when the access key starts with ASIA (temporary STS credentials)
+  export AWS_SESSION_TOKEN=...
+  make test-e2e-sts   # equivalent to: TEST_PKG=./test/e2e_sts make test-e2e
+  ```
+
+  The credentials need `iam:CreateRole`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy`,
+  `iam:DeleteRole`, `route53:ListHostedZonesByName`, `route53:ListHostedZones`,
+  `route53:ListResourceRecordSets`, `route53:ChangeResourceRecordSets` and
+  `sts:GetCallerIdentity`. Do not set `OPENSHIFT_CI` for local runs, otherwise the
+  suite uses the `kube-system/aws-creds` secret instead of your environment.
+- `make test-e2e-sharedvpc` covers the AWS shared VPC assume-role flow and runs only
+  when `dns.config/cluster` has `spec.platform.aws.privateZoneIAMRole` set.
+
+Shared VPC assume-role and STS web identity are different authentication flows and
+are covered by separate suites: the shared VPC suite configures
+`spec.provider.aws.assumeRole` on top of static credentials, while the STS suite
+relies on `role_arn` + `web_identity_token_file` served from a projected bound
+service account token.
 
 ## Proxy support
 

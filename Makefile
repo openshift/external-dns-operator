@@ -69,12 +69,14 @@ COMMIT ?= $(shell git rev-parse HEAD)
 SHORTCOMMIT ?= $(shell git rev-parse --short HEAD)
 GOBUILD_VERSION_ARGS = -ldflags "-X $(PACKAGE)/pkg/version.SHORTCOMMIT=$(SHORTCOMMIT) -X $(PACKAGE)/pkg/version.COMMIT=$(COMMIT)"
 # Native Go FIPS 140-3 build settings (replaces the OpenSSL-backed FIPS backend).
-# CGO_ENABLED=0 produces a static binary with no cgo/OpenSSL dependency;
-# GOFIPS140=certified embeds the CMVP-certified Go Cryptographic Module and bakes
-# DefaultGODEBUG=fips140=on. Both settings are accepted by upstream Go, so standard
-# `make build` keeps working for contributors. fips140=on uses the self-contained
-# Go module and restricts crypto to FIPS-approved algorithms; it is not kernel-gated,
-# so the binary behaves identically on FIPS and non-FIPS clusters.
+# CGO_ENABLED=0 produces a static binary with no cgo/OpenSSL dependency.
+# GOFIPS140=certified embeds the CMVP-certified Go Cryptographic Module (the
+# v1.0.0-c2097c7c snapshot) and bakes DefaultGODEBUG=fips140=on. The `certified`
+# alias was added in Go 1.26.4, so go.mod pins that minimum with a `toolchain`
+# directive; plain `make build` therefore selects a supported toolchain.
+# fips140=on uses the self-contained Go module and restricts crypto to FIPS-approved
+# algorithms; it is not kernel-gated, so the binary behaves the same on FIPS and
+# non-FIPS clusters.
 FIPS_BUILD_ENV = CGO_ENABLED=0 GOFIPS140=certified
 CHECK_PAYLOAD_IMG ?= registry.ci.openshift.org/ci/check-payload:latest
 
@@ -137,6 +139,10 @@ test-e2e:
 .PHONY: test-e2e-sharedvpc
 test-e2e-sharedvpc:
 	TEST_PKG=./test/e2e_sharedvpc make test-e2e
+
+.PHONY: test-e2e-sts
+test-e2e-sts:
+	TEST_PKG=./test/e2e_sts make test-e2e
 
 verify: lint
 	hack/verify-gofmt.sh
