@@ -367,10 +367,11 @@ spec:
         results:
           - name: ocpVersion
             value: "$(steps.pick-cluster-version.results.ocpVersion)"
+          # arch and awsInstanceType are emitted by the enforce-supported-arch step.
           - name: arch
-            value: "$(steps.pick-cluster-arch.results.arch)"
+            description: Architecture of the cluster to provision.
           - name: awsInstanceType
-            value: "$(steps.pick-cluster-arch.results.awsInstanceType)"
+            description: AWS instance type matching the provisioned architecture.
         steps:
           - name: pick-cluster-version
             ref:
@@ -398,6 +399,29 @@ spec:
             params:
               - name: bundleImage
                 value: "$(tasks.get-unreleased-bundle.results.unreleasedBundle)"
+          - name: enforce-supported-arch
+            image: quay.io/konflux-ci/konflux-test:v1.5.14@sha256:1acef23484d59fcbfc5efd943c696fdf19cbc6232e534a12d63edfe37016fd89
+            env:
+              - name: SELECTED_ARCH
+                value: "$(steps.pick-cluster-arch.results.arch)"
+              - name: SELECTED_AWS_INSTANCE_TYPE
+                value: "$(steps.pick-cluster-arch.results.awsInstanceType)"
+              - name: OCP_VERSION
+                value: "$(steps.pick-cluster-version.results.ocpVersion)"
+            script: |
+              #!/usr/bin/env bash
+              set -o errexit -o nounset -o pipefail
+
+              # OCP < 4.15 has no grpcPodConfig.extractContent support, so the
+              # amd64-only FBC image must run as the registry pod: force amd64.
+              if [[ "$SELECTED_ARCH" == "arm64" && "$OCP_VERSION" =~ ^([0-3]\.|4\.(0|[1-9]|1[0-4])(\.|$)) ]]; then
+                echo "OCP $OCP_VERSION: forcing amd64 (no extractContent support, FBC image is amd64-only)"
+                printf "amd64" > /tekton/results/arch
+                printf "m5.large" > /tekton/results/awsInstanceType
+                exit 0
+              fi
+              printf "%s" "$SELECTED_ARCH" > /tekton/results/arch
+              printf "%s" "$SELECTED_AWS_INSTANCE_TYPE" > /tekton/results/awsInstanceType
     - name: provision-cluster
       runAfter:
         - pick-cluster-params
