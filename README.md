@@ -345,8 +345,10 @@ TXT record: <txtPrefix><record-type>-<domain-name-from-source>
 ```
 
 By default `txtPrefix` is `external-dns-` and `txtOwnerID` is `external-dns-<ExternalDNS.metadata.name>`.
-Both can be overridden on the ExternalDNS CR (`spec.txtPrefix`, `spec.txtOwnerID`) to shorten ownership TXT records
-when providers enforce label length limits (for example Infoblox).
+Both can be overridden on the ExternalDNS CR (`spec.txtPrefix`, `spec.txtOwnerID`).
+Only `txtPrefix` is prepended to the ownership TXT DNS name (`<txtPrefix><record-type>-<domain>`), so shortening it
+increases the usable hostname length when providers enforce label limits (for example Infoblox).
+`txtOwnerID` identifies ownership in the TXT record content and does not change the DNS name.
 
 Please be aware that instead of [the standardized 63 characters long maximum length](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.1), the domain names generated from the ExternalDNS sources have the following limits with the default `txtPrefix`:
 * for the CNAME record type:
