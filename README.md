@@ -341,10 +341,16 @@ This reduces the maximum length of the domain name for the TXT records.
 Since the TXT record accompanies every DNS record, there cannot be a DNS record without a corresponding TXT record, therefore the DNS record's domain name gets hit by the same limit:
 ```plaintext
 DNS record: <domain-name-from-source>
-TXT record: external-dns-<record-type>-<domain-name-from-source>
+TXT record: <txtPrefix><record-type>-<domain-name-from-source>
 ```
 
-Please be aware that instead of [the standardized 63 characters long maximum length](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.1), the domain names generated from the ExternalDNS sources have the following limits:
+By default `txtPrefix` is `external-dns-` and `txtOwnerID` is `external-dns-<ExternalDNS.metadata.name>`.
+Both can be overridden on the ExternalDNS CR (`spec.txtPrefix`, `spec.txtOwnerID`).
+Only `txtPrefix` is prepended to the ownership TXT DNS name (`<txtPrefix><record-type>-<domain>`), so shortening it
+increases the usable hostname length when providers enforce label limits (for example Infoblox).
+`txtOwnerID` identifies ownership in the TXT record content and does not change the DNS name.
+
+Please be aware that instead of [the standardized 63 characters long maximum length](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.1), the domain names generated from the ExternalDNS sources have the following limits with the default `txtPrefix`:
 * for the CNAME record type:
     * 44 characters
     * 42 characters for wildcard records on AzureDNS ([OCPBUGS-819](https://github.com/openshift/external-dns-operator/pull/171))
