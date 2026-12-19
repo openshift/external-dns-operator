@@ -213,6 +213,10 @@ the following information is required:
           maxResults: 2000 # optional; Infoblox default is currently 1000
       # intervalSeconds applies to all providers (optional; ExternalDNS default is currently 60 when unset and may change)
       intervalSeconds: 300
+      # Optional TXT registry overrides (defaults: txtOwnerID=external-dns-<cr-name>, txtPrefix=external-dns-)
+      # Shortening txtPrefix increases the usable hostname length for Infoblox and other providers.
+      txtOwnerID: porsche-dns
+      txtPrefix: ed-
       zones: # Replace with the desired hosted zones
         - "ZG5zLm5ldHdvcmtfdmlldyQw"
       source:
