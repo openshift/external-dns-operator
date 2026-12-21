@@ -5,6 +5,7 @@ kind: ServiceMonitor
 metadata:
   labels:
     name: external-dns-operator
+    openshift.io/user-monitoring: "false"
   name: external-dns-operator-metrics-monitor
   namespace: external-dns-operator
 spec:
