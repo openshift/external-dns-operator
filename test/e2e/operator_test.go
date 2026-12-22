@@ -20,23 +20,31 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	routev1 "github.com/openshift/api/route/v1"
 
+	operatorv1beta1 "github.com/openshift/external-dns-operator/api/v1beta1"
 	"github.com/openshift/external-dns-operator/pkg/version"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/config"
 )
 
 const (
-	baseZoneDomain  = "example-test.info"
-	testNamespace   = "external-dns-test"
-	testServiceName = "test-service"
-	testRouteName   = "test-route"
-	testExtDNSName  = "test-extdns"
+	baseZoneDomain     = "example-test.info"
+	testNamespace      = "external-dns-test"
+	testServiceName    = "test-service"
+	testRouteName      = "test-route"
+	testExtDNSName     = "test-extdns"
+	rbacTestExtDNSName = "rbac-test-extdns"
+	rbacTestEditorUser = "rbac-e2e-editor"
+	rbacTestViewerUser = "rbac-e2e-viewer"
 )
 
 var (
@@ -658,6 +666,78 @@ func TestExternalDNSSyncInterval(t *testing.T) {
 	}
 }
 
+// TestExternalDNSClusterRoles verifies that the externaldns-editor and
+// externaldns-viewer ClusterRoles deployed with the operator grant the
+// expected permissions on the ExternalDNS resources: the editor can
+// create, update and delete ExternalDNS instances, while the viewer can
+// only read them.
+func TestExternalDNSClusterRoles(t *testing.T) {
+	ctx := context.TODO()
+
+	for _, tc := range []struct {
+		binding string
+		role    string
+		user    string
+	}{
+		{"externaldns-viewer-e2e", "externaldns-viewer", rbacTestViewerUser},
+		{"externaldns-editor-e2e", "externaldns-editor", rbacTestEditorUser},
+	} {
+		crb := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: tc.binding},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: tc.user}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: tc.role},
+		}
+		if err := common.KubeClient.Create(ctx, crb); err != nil && !errors.IsAlreadyExists(err) {
+			t.Fatalf("Failed to create ClusterRoleBinding %s: %v", tc.binding, err)
+		}
+		defer func() {
+			if err := common.KubeClient.Delete(ctx, crb); err != nil && !errors.IsNotFound(err) {
+				t.Logf("Failed to delete ClusterRoleBinding %s: %v", tc.binding, err)
+			}
+		}()
+	}
+
+	editor := impersonatingClient(t, rbacTestEditorUser)
+	viewer := impersonatingClient(t, rbacTestViewerUser)
+
+	// clean up any leftover objects from a previous failed run, and make sure
+	// both objects are removed even when the test fails midway
+	defer func() {
+		_ = common.KubeClient.Delete(ctx, minimalExternalDNS(rbacTestExtDNSName))
+		_ = common.KubeClient.Delete(ctx, minimalExternalDNS(rbacTestExtDNSName+"-viewer"))
+	}()
+	if err := common.KubeClient.Delete(ctx, minimalExternalDNS(rbacTestExtDNSName)); err != nil && !errors.IsNotFound(err) {
+		t.Fatalf("Failed to clean up ExternalDNS %s from a previous run: %v", rbacTestExtDNSName, err)
+	}
+
+	waitForAuthorization(ctx, t, editor, viewer)
+
+	extDNS := minimalExternalDNS(rbacTestExtDNSName)
+	if err := editor.Create(ctx, extDNS); err != nil {
+		t.Fatalf("Failed to create ExternalDNS as user bound to the externaldns-editor ClusterRole: %v", err)
+	}
+
+	var fetched operatorv1beta1.ExternalDNS
+	if err := viewer.Get(ctx, client.ObjectKey{Name: rbacTestExtDNSName}, &fetched); err != nil {
+		t.Errorf("Failed to get ExternalDNS as user bound to the externaldns-viewer ClusterRole: %v", err)
+	}
+
+	if err := viewer.Create(ctx, minimalExternalDNS(rbacTestExtDNSName+"-viewer")); !errors.IsForbidden(err) {
+		t.Errorf("Expected forbidden error when creating ExternalDNS as user bound to the externaldns-viewer ClusterRole, got: %v", err)
+	}
+	if err := viewer.Delete(ctx, &fetched); !errors.IsForbidden(err) {
+		t.Errorf("Expected forbidden error when deleting ExternalDNS as user bound to the externaldns-viewer ClusterRole, got: %v", err)
+	}
+
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"zones":["example.com."]}}`))
+	if err := editor.Patch(ctx, &fetched, patch); err != nil {
+		t.Errorf("Failed to update ExternalDNS as user bound to the externaldns-editor ClusterRole: %v", err)
+	}
+	if err := editor.Delete(ctx, &fetched); err != nil {
+		t.Errorf("Failed to delete ExternalDNS as user bound to the externaldns-editor ClusterRole: %v", err)
+	}
+}
+
 // HELPER FUNCTIONS
 
 func containsContainerArg(args []string, expected string) bool {
@@ -793,5 +873,74 @@ func makeWrongCredentialsSecret(namespace string) *corev1.Secret {
 		Data: map[string][]byte{
 			"wrong_credentials": []byte("wrong_access"),
 		},
+	}
+}
+
+// impersonatingClient returns a client that issues requests as the given user,
+// which allows exercising the permissions granted to it via ClusterRoleBindings.
+func impersonatingClient(t *testing.T, username string) client.Client {
+	t.Helper()
+	cfg, err := config.GetConfig()
+	if err != nil {
+		t.Fatalf("Failed to load kubeconfig: %v", err)
+	}
+	cfg = rest.CopyConfig(cfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: username}
+	cl, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatalf("Failed to create client impersonating user %q: %v", username, err)
+	}
+	return cl
+}
+
+func minimalExternalDNS(name string) *operatorv1beta1.ExternalDNS {
+	return &operatorv1beta1.ExternalDNS{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: operatorv1beta1.ExternalDNSSpec{
+			Provider: operatorv1beta1.ExternalDNSProvider{Type: operatorv1beta1.ProviderTypeAWS},
+			Source: operatorv1beta1.ExternalDNSSource{
+				ExternalDNSSourceUnion: operatorv1beta1.ExternalDNSSourceUnion{
+					Type: operatorv1beta1.SourceTypeRoute,
+				},
+				HostnameAnnotationPolicy: operatorv1beta1.HostnameAnnotationPolicyIgnore,
+			},
+		},
+	}
+}
+
+// waitForAuthorization polls SelfSubjectAccessReviews as the impersonated
+// users until the RBAC authorizer observes the ClusterRoleBindings created
+// by the test, so that the first permission assertion cannot race the
+// bindings' propagation.
+func waitForAuthorization(ctx context.Context, t *testing.T, editor, viewer client.Client) {
+	t.Helper()
+	checks := []struct {
+		cl   client.Client
+		verb string
+	}{
+		{editor, "create"},
+		{viewer, "get"},
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		for _, check := range checks {
+			sar := &authorizationv1.SelfSubjectAccessReview{
+				Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+					ResourceAttributes: &authorizationv1.ResourceAttributes{
+						Group:    "externaldns.olm.openshift.io",
+						Resource: "externaldnses",
+						Verb:     check.verb,
+					},
+				},
+			}
+			if err := check.cl.Create(ctx, sar); err != nil {
+				return false, err
+			}
+			if !sar.Status.Allowed {
+				return false, nil
+			}
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("Timed out waiting for the ClusterRoleBindings to be observed by the RBAC authorizer: %v", err)
 	}
 }
