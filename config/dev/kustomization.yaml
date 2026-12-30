@@ -1,0 +1,13 @@
+# Development deployment without OLM, used by `make deploy` / `make undeploy`.
+#
+# config/default is what ends up in the bundle; the patches here add what OLM
+# would otherwise provide and are kept out of the bundle on purpose:
+# - the webhook serving certificate volume (create the secret with hack/generate-certs.sh)
+# - a ServiceMonitor that does not verify the metrics serving certificate
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- ../default
+patches:
+- path: manager_webhook_volume_patch.yaml
+- path: servicemonitor_insecure_tls_patch.yaml
