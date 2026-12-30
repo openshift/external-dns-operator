@@ -163,7 +163,7 @@ func (b *externalDNSContainerBuilder) fillProviderAgnosticFields(seq int, zone s
 	//
 	args := []string{
 		fmt.Sprintf("--metrics-address=%s:%d", defaultMetricsAddress, defaultMetricsStartPort+seq),
-		fmt.Sprintf("--txt-owner-id=%s-%s", defaultOwnerPrefix, b.externalDNS.Name),
+		fmt.Sprintf("--txt-owner-id=%s", txtOwnerID(b.externalDNS)),
 		fmt.Sprintf("--provider=%s", b.provider),
 		fmt.Sprintf("--source=%s", b.source),
 		"--policy=sync",
@@ -342,7 +342,7 @@ func (b *externalDNSContainerBuilder) fillProviderSpecificFields(zone string, co
 
 // fillAWSFields fills the given container with the data specific to AWS provider
 func (b *externalDNSContainerBuilder) fillAWSFields(container *corev1.Container) {
-	container.Args = addTXTPrefixFlag(container.Args)
+	container.Args = addTXTPrefixFlag(container.Args, b.externalDNS)
 
 	if b.platformStatus != nil && b.platformStatus.AWS != nil && utils.IsUSGovAWSRegion(b.platformStatus.AWS.Region) {
 		// See https://github.com/kubernetes-sigs/external-dns/blob/master/docs/tutorials/aws.md#govcloud-caveats
@@ -381,7 +381,7 @@ func (b *externalDNSContainerBuilder) fillAWSFields(container *corev1.Container)
 // fillAzureFields fills the given container with the data specific to Azure provider
 func (b *externalDNSContainerBuilder) fillAzureFields(zone string, container *corev1.Container) {
 	// https://github.com/kubernetes-sigs/external-dns/issues/2082
-	container.Args = addTXTPrefixFlag(container.Args)
+	container.Args = addTXTPrefixFlag(container.Args, b.externalDNS)
 
 	// https://github.com/kubernetes-sigs/external-dns/issues/2922
 	container.Args = append(container.Args, fmt.Sprintf("--txt-wildcard-replacement=%s", defaultTXTWildcardReplacement))
@@ -414,7 +414,7 @@ func (b *externalDNSContainerBuilder) fillAzureFields(zone string, container *co
 // fillGCPFields fills the given container with the data specific to Google provider
 func (b *externalDNSContainerBuilder) fillGCPFields(container *corev1.Container) {
 	// https://github.com/kubernetes-sigs/external-dns/issues/262
-	container.Args = addTXTPrefixFlag(container.Args)
+	container.Args = addTXTPrefixFlag(container.Args, b.externalDNS)
 
 	if !b.isOpenShift {
 		// don't add empty args if GCP provider is not given
@@ -448,7 +448,7 @@ func (b *externalDNSContainerBuilder) fillGCPFields(container *corev1.Container)
 func (b *externalDNSContainerBuilder) fillBlueCatFields(container *corev1.Container) {
 	// only standard CNAME records are supported
 	// https://docs.bluecatnetworks.com/r/Address-Manager-API-Guide/ENUM-number-generic-methods/9.2.0
-	container.Args = addTXTPrefixFlag(container.Args)
+	container.Args = addTXTPrefixFlag(container.Args, b.externalDNS)
 
 	// no volume mounts will be added if there is no config volume added before
 	for _, v := range b.volumes {
@@ -487,7 +487,7 @@ func (b *externalDNSContainerBuilder) fillInfobloxFields(container *corev1.Conta
 		args = append(args, fmt.Sprintf("--infoblox-max-results=%d", b.externalDNS.Spec.Provider.Infoblox.MaxResults))
 	}
 
-	args = addTXTPrefixFlag(args)
+	args = addTXTPrefixFlag(args, b.externalDNS)
 
 	env := []corev1.EnvVar{
 		{
@@ -689,8 +689,24 @@ func (b *externalDNSVolumeBuilder) bluecatVolumes() []corev1.Volume {
 	}
 }
 
-// addTXTPrefixFlag adds the txt prefix flag with default value
+// addTXTPrefixFlag adds the txt prefix flag.
 // needed if CNAME records are used: https://github.com/kubernetes-sigs/external-dns#note
-func addTXTPrefixFlag(args []string) []string {
-	return append(args, fmt.Sprintf("--txt-prefix=%s", defaultTXTRecordPrefix))
+func addTXTPrefixFlag(args []string, externalDNS *operatorv1beta1.ExternalDNS) []string {
+	return append(args, fmt.Sprintf("--txt-prefix=%s", txtPrefix(externalDNS)))
+}
+
+// txtOwnerID returns the configured TXT owner ID, or the historical default.
+func txtOwnerID(externalDNS *operatorv1beta1.ExternalDNS) string {
+	if externalDNS.Spec.TXTOwnerID != nil {
+		return *externalDNS.Spec.TXTOwnerID
+	}
+	return fmt.Sprintf("%s-%s", defaultOwnerPrefix, externalDNS.Name)
+}
+
+// txtPrefix returns the configured TXT record prefix, or the historical default.
+func txtPrefix(externalDNS *operatorv1beta1.ExternalDNS) string {
+	if externalDNS.Spec.TXTPrefix != nil {
+		return *externalDNS.Spec.TXTPrefix
+	}
+	return defaultTXTRecordPrefix
 }

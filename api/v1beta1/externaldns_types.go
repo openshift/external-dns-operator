@@ -111,6 +111,26 @@ type ExternalDNSSpec struct {
 	// +kubebuilder:validation:Maximum=3600
 	// +optional
 	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
+
+	// txtOwnerID sets the value passed to ExternalDNS as --txt-owner-id when using the
+	// TXT registry. When unset, the operator uses "external-dns-<ExternalDNS.metadata.name>".
+	// Changing this after DNS records exist may leave orphaned TXT ownership records under
+	// the previous owner ID.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	TXTOwnerID *string `json:"txtOwnerID,omitempty"`
+
+	// txtPrefix sets the value passed to ExternalDNS as --txt-prefix for TXT registry
+	// ownership records. When unset, the operator uses "external-dns-".
+	// An empty string disables the default prefix and can increase the usable hostname
+	// length for the accompanying DNS records. Changing this after DNS records exist may
+	// leave orphaned TXT ownership records under the previous prefix.
+	//
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	TXTPrefix *string `json:"txtPrefix,omitempty"`
 }
 
 // ExternalDNSDomain describes how sets of included
